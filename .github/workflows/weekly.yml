@@ -1,0 +1,52 @@
+name: weekly
+# 週次の収集（要件定義 §5）。Polymarket の公開 API だけを読む。鍵は使わない。
+# ★ このリポジトリは公開なので、ログも公開。ログに出すのは数と検査の結果だけ。
+on:
+  workflow_dispatch:
+    inputs:
+      wallets:
+        description: "試し：先頭の N 件だけ（0 は全部）"
+        default: "0"
+      until:
+        description: "試し：この月曜（YYYY-MM-DD）までで止める（空は直近の月曜）"
+        default: ""
+  # 定期の曜日と時刻は依頼者が決めてから入れる（UTC）
+  # schedule:
+  #   - cron: "17 3 * * 1"
+permissions:
+  contents: write
+concurrency:
+  group: weekly
+  cancel-in-progress: false
+jobs:
+  run:
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: collect
+        id: collect
+        run: |
+          args=""
+          [ "${{ inputs.wallets }}" != "" ] && [ "${{ inputs.wallets }}" != "0" ] && args="$args --wallets ${{ inputs.wallets }}"
+          [ "${{ inputs.until }}" != "" ] && args="$args --until ${{ inputs.until }}"
+          python -m wallet_track_api.weekly $args
+      - name: commit (data)
+        if: success()
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898283+github-actions[bot]@users.noreply.github.com"
+          git add -A site state ledger
+          git diff --cached --quiet || git commit -q -m "週次の収集 $(date -u +%Y-%m-%dT%H:%MZ)"
+          git push -q
+      - name: commit (ledger only, after a failure)
+        if: failure()
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898283+github-actions[bot]@users.noreply.github.com"
+          git add ledger/calls
+          git diff --cached --quiet || git commit -q -m "台帳だけ（収集は失敗） $(date -u +%Y-%m-%dT%H:%MZ)"
+          git push -q

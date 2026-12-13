@@ -1,0 +1,6 @@
+{"date": "2026-12-13", "text": "この追跡の wallet・仮説は NBA の封印の期間（2026-11-27 12:00 UTC 以降）では確かめない"}
+{"date": "2026-12-13", "text": "Polymarket の合計（leaderboard の全分野・user-pnl・user-stats・還元）は残して出す"}
+{"date": "2026-12-13", "text": "市場ごとのデータは sealed・hold・unlinked を捨ててから、wallet の個別のページに市場ごとの表として出す"}
+{"date": "2026-12-13", "text": "封印の線は Gamma の予定の開始時刻で引く。NCAA の市場は試合でなくても取らない"}
+{"date": "2026-12-13", "text": "dRPC は使わない。データはこのリポジトリだけに置き、reference と Drive には置かない"}
+{"date": "2026-12-13", "text": "呼び出しは直近 7 日で 1 万回まで"}

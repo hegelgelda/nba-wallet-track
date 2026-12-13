@@ -1,0 +1,136 @@
+"""週次の処理。python -m wallet_track_api.weekly [--wallets N] [--dry]
+1. Polymarket の合計の写し（leaderboard・user-pnl・user-stats、候補探しの順位）
+2. wallet ごとに、前回の続きから直近の月曜 00:00 UTC まで、1 週ずつ集める
+3. サイト用 JSON を作り、検査に通ったら書く
+★ 出力に出すのは数だけ。上限（7 日で 1 万回）の手前で止まり、続きは次の回。"""
+import argparse, csv, datetime as dt, glob, gzip, json, os, sys, time, collections
+from . import store
+from .client import Client, Budget, DATA
+from .markets import Markets, ts
+from .collect import window
+from . import build
+
+DAY, WEEK = 86400, 7 * 86400
+
+
+def monday(t):
+    d = dt.datetime.fromtimestamp(t, dt.timezone.utc).date()
+    m = d - dt.timedelta(days=d.weekday())
+    return int(dt.datetime(m.year, m.month, m.day, tzinfo=dt.timezone.utc).timestamp())
+
+
+def iso(t):
+    return dt.datetime.fromtimestamp(t, dt.timezone.utc).date().isoformat()
+
+
+def watchlist():
+    with open(store.path("config/watchlist.csv"), encoding="utf-8") as f:
+        rows = list(csv.DictReader(f))
+    for r in rows:
+        r["address"] = r["address"].strip().lower()
+        assert len(r["address"]) == 42 and r["address"].startswith("0x"), "アドレスの形が違う"
+    ex = {a.lower() for a in json.loads(os.environ.get("WT_EXCLUDE", "[]"))}
+    if ex & {r["address"] for r in rows}:
+        raise SystemExit("除くべきアドレスが一覧に入っている")
+    return rows
+
+
+def used_last7(now):
+    n = 0
+    for f in glob.glob(str(store.path("ledger/calls/*.jsonl.gz"))):
+        for l in gzip.open(f, "rt", encoding="utf-8"):
+            if json.loads(l)["t"] >= now - WEEK: n += 1
+    return n
+
+
+def snapshots(cli, S, wl, week):
+    """合計の写し。封印の外（規則 1）。名前の欄は client が捨てる"""
+    cand = {}
+    for c in S["leaderboard_categories"]:
+        for per in S["candidate_periods"]:
+            for so in S["candidate_sorts"]:
+                rows = cli.pages("/leaderboard", max_rows=S["candidate_top"], category=c, time_period=per, sort_by=so, limit=S["candidate_top"])
+                cand[f"{c}|{per}|{so}"] = [[r.get("user_id"), r.get("rank"), round(r.get("pnl") or 0), round(r.get("volume") or 0)] for r in rows[:S["candidate_top"]]]
+    per_w = {}
+    for r in wl:
+        if r["status"] != "active": continue
+        a = r["address"]; lb = []
+        for c in S["leaderboard_categories"]:
+            for per in S["leaderboard_periods"]:
+                d = cli.one("/leaderboard", user=a, category=c, time_period=per)
+                if isinstance(d, dict):
+                    lb.append({"cat": c, "period": per, "pnl": d.get("pnl"), "vol": d.get("volume"),
+                               "rank_pnl": d.get("rank_pnl"), "rank_vol": d.get("rank_volume")})
+        pnl = cli.one("/user-pnl", user=a, interval="1m", fidelity="1d")
+        st = cli.one("/user-stats", user=a)
+        per_w[a] = {"lb": lb, "pnl": [[p["timestamp"], p.get("economic_pnl"), p.get("realized_pnl"), p.get("fees_paid"),
+                                       p.get("maker_rebate"), p.get("taker_rebate"), p.get("volume")]
+                                      for p in (pnl or {}).get("points", [])],
+                    "stats": {k: (st or {}).get(k) for k in ("trades", "biggest_win", "join_date", "all_time_pnl")}}
+    store.write(f"state/cand/{week}.json.gz", cand)
+    store.write(f"state/lb/{week}.json.gz", per_w)
+    return cand
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--wallets", type=int, default=0, help="試し：先頭の N 件だけ")
+    ap.add_argument("--until", default="", help="試し：この日（月曜）までで止める")
+    ap.add_argument("--no-snap", action="store_true")
+    ap.add_argument("--max-min", type=float, default=330)
+    A = ap.parse_args()
+    S = store.read("config/settings.json")
+    now = int(time.time()); t0 = time.time()
+    run_id = dt.datetime.now(dt.timezone.utc).strftime("r%Y%m%dT%H%MZ")
+    seal, valid, season = (ts(S[k]) for k in ("seal_utc", "valid_utc", "season_start_utc"))
+    cli = Client(S["calls_per_7days"], used_last7(now), gap=S["min_gap_sec"])
+    wl = watchlist()
+    if A.wallets: wl = wl[:A.wallets]
+    until = monday(now) if not A.until else monday(ts(A.until + "T00:00:00Z"))
+    st = store.read("state/wallets.json", {})
+    mk = Markets(cli, seal, valid, store.read("state/markets.json.gz", {}))
+    summary = {"run_id": run_id, "until": iso(until), "windows": 0, "rows": 0, "dropped": collections.Counter(),
+               "unmatched_taker": 0, "stopped": None, "snap": None}
+    try:
+        if not A.no_snap and st.get("_snap") != iso(until):
+            cand = snapshots(cli, S, wl, iso(until))
+            summary["snap"] = {k.split("|")[0]: 0 for k in cand}
+            for k, v in cand.items(): summary["snap"][k.split("|")[0]] += len(v)
+            st["_snap"] = iso(until)
+        order = sorted([r for r in wl if r["status"] == "active"], key=lambda r: st.get(r["address"], {}).get("end", season))
+        for r in order:
+            a = r["address"]; end = st.get(a, {}).get("end", season)
+            pos_prev = store.read(f"state/pos/{a}.json.gz", {})
+            while end < until:
+                if cli.left() < S["calls_reserve"] or (time.time() - t0) / 60 > A.max_min:
+                    raise Budget("calls" if cli.left() < S["calls_reserve"] else "time")
+                s, e = end, min(end + WEEK, until)
+                got = window(cli, mk, a, s, e, pos_prev, open_snapshot=(e == until))
+                build.merge_week(a, iso(s), got, mk)
+                end = e; st.setdefault(a, {})["end"] = end
+                store.write(f"state/pos/{a}.json.gz", pos_prev)
+                summary["windows"] += 1; summary["rows"] += got["rows"]; summary["dropped"].update(got["dropped"])
+                summary["unmatched_taker"] += got["unmatched_taker"]
+    except Budget as b:
+        summary["stopped"] = str(b)
+    finally:
+        store.write("state/wallets.json", st)
+        store.write("state/markets.json.gz", mk.cache)
+        calls = cli.ledger
+        if calls:
+            p = store.path(f"ledger/calls/{run_id}.jsonl.gz"); p.parent.mkdir(parents=True, exist_ok=True)
+            with gzip.open(p, "wt", encoding="utf-8") as f:
+                for c in calls: f.write(json.dumps(c) + "\n")
+    summary["dropped"] = dict(summary["dropped"]); summary["calls"] = cli.calls
+    summary["calls_7d"] = cli.used_before + cli.calls; summary["minutes"] = round((time.time() - t0) / 60, 1)
+    summary["failed_calls"] = sum(1 for c in cli.ledger if c["st"] != 200 and c["try"] == 4)
+    res = build.publish(S, wl, summary, st)
+    summary["checks"] = "ok" if all(c["ok"] for c in res) else "failed"
+    store.append_lines("ledger/runs.jsonl", [summary])
+    print(json.dumps({k: summary[k] for k in ("run_id", "until", "windows", "rows", "dropped", "calls", "calls_7d", "stopped", "minutes", "checks")}, ensure_ascii=False))
+    for c in res: print(("ok  " if c["ok"] else "NG  ") + c["name"])
+    if summary["checks"] != "ok": sys.exit(1)
+
+
+if __name__ == "__main__":
+    main()
