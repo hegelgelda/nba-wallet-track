@@ -10,6 +10,10 @@ on:
       until:
         description: "試し：この月曜（YYYY-MM-DD）までで止める（空は直近の月曜）"
         default: ""
+      initial:
+        description: "初回の取り直し（呼び出しの上限を使わない）"
+        type: boolean
+        default: false
   # 定期の曜日と時刻は依頼者が決めてから入れる（UTC）
   # schedule:
   #   - cron: "17 3 * * 1"
@@ -33,6 +37,7 @@ jobs:
           args=""
           [ "${{ inputs.wallets }}" != "" ] && [ "${{ inputs.wallets }}" != "0" ] && args="$args --wallets ${{ inputs.wallets }}"
           [ "${{ inputs.until }}" != "" ] && args="$args --until ${{ inputs.until }}"
+          [ "${{ inputs.initial }}" = "true" ] && args="$args --initial"
           python -m wallet_track_api.weekly $args
       - name: commit (data)
         if: success()

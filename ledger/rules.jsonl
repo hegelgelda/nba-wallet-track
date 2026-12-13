@@ -1,6 +1,8 @@
 {"date": "2026-12-13", "text": "この追跡の wallet・仮説は NBA の封印の期間（2026-11-27 12:00 UTC 以降）では確かめない"}
 {"date": "2026-12-13", "text": "Polymarket の合計（leaderboard の全分野・user-pnl・user-stats・還元）は残して出す"}
 {"date": "2026-12-13", "text": "市場ごとのデータは sealed・hold・unlinked を捨ててから、wallet の個別のページに市場ごとの表として出す"}
-{"date": "2026-12-13", "text": "封印の線は Gamma の予定の開始時刻で引く。NCAA の市場は試合でなくても取らない"}
+{"date": "2026-12-13", "text": "封印の線は予定の開始時刻（gameStartTime、無ければ eventStartTime）で引く。NBA・NCAAB（ncaab・cbb・ncaa_other）は試合でない市場も開始の時刻で寄せる。NCAAB の市場は試合でなくても取らない。大学女子バスケは線の外。印の決め方は段 1 の wt_markets.py と同じ"}
 {"date": "2026-12-13", "text": "dRPC は使わない。データはこのリポジトリだけに置き、reference と Drive には置かない"}
 {"date": "2026-12-13", "text": "呼び出しは直近 7 日で 1 万回まで"}
+{"date": "2026-12-13", "text": "初回の取り直しは呼び出しの上限の外（台帳の init- の回）"}
+{"date": "2026-12-13", "text": "12-13 00:42 の試し流し（2 件）のデータは仮の分類で作ったので消し、wt_markets.py の決まりで取り直した"}

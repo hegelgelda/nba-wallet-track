@@ -20,7 +20,7 @@ def merge_week(a, week, got, mk):
         if lab["mark"] not in KEEP: continue
         if c not in idx:
             idx[c] = len(M["markets"])
-            M["markets"].append({k: lab.get(k) for k in ("c", "t", "slug", "cat", "mark", "st")})
+            M["markets"].append({k: lab.get(k) for k in ("c", "t", "slug", "cat", "sp", "mark", "st", "game")})
         r = {"i": idx[c], **{k: round(v[k], 2) for k in NUM if v.get(k)}}
         if v.get("closed"): r["closed"] = 1
         rows.append(r)
@@ -129,15 +129,20 @@ def publish(S, wl, summary, st):
         ii = [r["i"] for r in json.load(open(p, encoding="utf-8"))["rows"]]; dup += len(ii) - len(set(ii))
     checks.append({"name": "重なり", "ok": dup == 0, "detail": f"同じ市場が 2 度出た行 {dup}"})
     seal_ts = dt.datetime.fromisoformat(S["seal_utc"].replace("Z", "+00:00")).timestamp()
-    bad = sum(1 for M in Mw.values() for m in M["markets"]
-              if m["mark"] not in KEEP or ((m["cat"] or "").startswith(("sports:nba", "sports:ncaa", "sports:cbb", "sports:cfb")) and m["st"] and m["st"] >= seal_ts)
-              or (m["cat"] or "").startswith(("sports:ncaa", "sports:cbb", "sports:cfb")))
-    checks.append({"name": "封印", "ok": bad == 0, "detail": f"sealed・hold・unlinked・NCAA の市場 {bad}"})
+    from .markets import SEAL_SPORTS, HOLD_SPORTS
+    def _bad(m):
+        parts = set((m.get("sp") or "").split("+"))
+        if m["mark"] not in KEEP or parts & HOLD_SPORTS: return True
+        if parts & SEAL_SPORTS and (m.get("st") is None and m.get("game") or (m.get("st") or 0) >= seal_ts): return True
+        return False
+    bad = sum(1 for M in Mw.values() for m in M["markets"] if _bad(m))
+    checks.append({"name": "封印", "ok": bad == 0, "detail": f"sealed・hold・unlinked に当たる市場 {bad}"})
     snap = summary.get("snap")
     checks.append({"name": "分野", "ok": snap is None or all(snap.get(c, 0) > 0 for c in S["leaderboard_categories"]),
                    "detail": "この回は写しを取っていない" if snap is None else f"leaderboard 12 分野の行の数の最小 {min(snap.values())}"})
-    checks.append({"name": "回数", "ok": summary["calls_7d"] <= S["calls_per_7days"],
-                   "detail": f"この回 {summary['calls']}・直近 7 日 {summary['calls_7d']}（上限 {S['calls_per_7days']}）"})
+    checks.append({"name": "回数", "ok": summary.get("initial") or summary["calls_7d"] <= S["calls_per_7days"],
+                   "detail": (f"初回の取り直し（上限の外）この回 {summary['calls']}" if summary.get("initial") else
+                              f"この回 {summary['calls']}・直近 7 日 {summary['calls_7d']}（上限 {S['calls_per_7days']}）")})
     txt = json.dumps(out, ensure_ascii=False) + "".join(json.dumps(M, ensure_ascii=False) for M in Mw.values())
     names = [k for k in DROP if f'"{k}":' in txt]
     checks.append({"name": "名前の欄", "ok": not names, "detail": f"表示名などの欄 {len(names)}"})

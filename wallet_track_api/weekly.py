@@ -38,6 +38,7 @@ def watchlist():
 def used_last7(now):
     n = 0
     for f in glob.glob(str(store.path("ledger/calls/*.jsonl.gz"))):
+        if os.path.basename(f).startswith("init-"): continue          # 初回の取り直しは上限の外（依頼者の決定、2026-12-13）
         for l in gzip.open(f, "rt", encoding="utf-8"):
             if json.loads(l)["t"] >= now - WEEK: n += 1
     return n
@@ -78,12 +79,15 @@ def main():
     ap.add_argument("--until", default="", help="試し：この日（月曜）までで止める")
     ap.add_argument("--no-snap", action="store_true")
     ap.add_argument("--max-min", type=float, default=330)
+    ap.add_argument("--initial", action="store_true", help="初回の取り直し。呼び出しの上限を使わない")
     A = ap.parse_args()
     S = store.read("config/settings.json")
     now = int(time.time()); t0 = time.time()
     run_id = dt.datetime.now(dt.timezone.utc).strftime("r%Y%m%dT%H%MZ")
     seal, valid, season = (ts(S[k]) for k in ("seal_utc", "valid_utc", "season_start_utc"))
-    cli = Client(S["calls_per_7days"], used_last7(now), gap=S["min_gap_sec"])
+    cap = 10 ** 9 if A.initial else S["calls_per_7days"]
+    cli = Client(cap, 0 if A.initial else used_last7(now), gap=S["min_gap_sec"])
+    if A.initial: run_id = "init-" + run_id
     wl = watchlist()
     if A.wallets: wl = wl[:A.wallets]
     until = monday(now) if not A.until else monday(ts(A.until + "T00:00:00Z"))
@@ -122,7 +126,7 @@ def main():
             with gzip.open(p, "wt", encoding="utf-8") as f:
                 for c in calls: f.write(json.dumps(c) + "\n")
     summary["dropped"] = dict(summary["dropped"]); summary["calls"] = cli.calls
-    summary["calls_7d"] = cli.used_before + cli.calls; summary["minutes"] = round((time.time() - t0) / 60, 1)
+    summary["calls_7d"] = cli.used_before + cli.calls; summary["initial"] = A.initial; summary["minutes"] = round((time.time() - t0) / 60, 1)
     summary["failed_calls"] = sum(1 for c in cli.ledger if c["st"] != 200 and c["try"] == 4)
     res = build.publish(S, wl, summary, st)
     summary["checks"] = "ok" if all(c["ok"] for c in res) else "failed"
