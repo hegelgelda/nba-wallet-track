@@ -5,7 +5,7 @@ on:
   workflow_dispatch:
     inputs:
       wallets:
-        description: "試し：先頭の N 件だけ（0 は全部）"
+        description: "この回で進める wallet の数（0 は時間いっぱい）"
         default: "0"
       until:
         description: "試し：この月曜（YYYY-MM-DD）までで止める（空は直近の月曜）"
@@ -31,27 +31,34 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      - name: collect
-        id: collect
+      # 1 wallet ずつ集めて、そのたびに検査して commit・push する（依頼者の決定、2026-12-13）。
+      # 止まっても、それまでの wallet は GitHub に残る。進み具合はコミットの一覧で見られる
+      - name: collect (1 wallet at a time)
         run: |
-          args=""
-          [ "${{ inputs.wallets }}" != "" ] && [ "${{ inputs.wallets }}" != "0" ] && args="$args --wallets ${{ inputs.wallets }}"
-          [ "${{ inputs.until }}" != "" ] && args="$args --until ${{ inputs.until }}"
-          [ "${{ inputs.initial }}" = "true" ] && args="$args --initial"
-          python -m wallet_track_api.weekly $args
-      - name: commit (data)
-        if: success()
-        run: |
+          set -o pipefail
           git config user.name "github-actions[bot]"
           git config user.email "41898283+github-actions[bot]@users.noreply.github.com"
-          git add -A site state ledger
-          git diff --cached --quiet || git commit -q -m "週次の収集 $(date -u +%Y-%m-%dT%H:%MZ)"
-          git push -q
-      - name: commit (ledger only, after a failure)
-        if: failure()
-        run: |
-          git config user.name "github-actions[bot]"
-          git config user.email "41898283+github-actions[bot]@users.noreply.github.com"
-          git add ledger/calls
-          git diff --cached --quiet || git commit -q -m "台帳だけ（収集は失敗） $(date -u +%Y-%m-%dT%H:%MZ)"
-          git push -q
+          base=""
+          [ "${{ inputs.until }}" != "" ] && base="$base --until ${{ inputs.until }}"
+          [ "${{ inputs.initial }}" = "true" ] && base="$base --initial"
+          limit="${{ inputs.wallets }}"; [ -z "$limit" ] && limit=0
+          push() { git add -A site state ledger; git diff --cached --quiet || git commit -q -m "$1"; git push -q; }
+          t0=$(date +%s)
+          python -m wallet_track_api.weekly $base --snap-only | tee out.txt || { git add ledger/calls; git diff --cached --quiet || git commit -q -m "台帳だけ（写しで失敗）"; git push -q; exit 1; }
+          push "合計の写し $(date -u +%Y-%m-%dT%H:%MZ)"
+          n=0
+          while :; do
+            left=$(( 330 - ($(date +%s) - t0) / 60 ))
+            [ $left -lt 20 ] && { echo "時間の上限で止める（続きは次の回）"; break; }
+            if ! python -m wallet_track_api.weekly $base --no-snap --max-wallets 1 --skip-file "$RUNNER_TEMP/skip.txt" --max-min $left | tee out.txt; then
+              git reset -q; git checkout -q -- site state 2>/dev/null || true; git clean -fdq site state || true
+              git add ledger/calls; git diff --cached --quiet || git commit -q -m "台帳だけ（この wallet は検査に通らず）"; git push -q
+              exit 1
+            fi
+            n=$((n+1))
+            w=$(python -c "import json;d=json.loads(open('out.txt').readline());print(d['wallets'],d['left'],d['windows'])")
+            set -- $w
+            push "wallet ${n} 件目（残り $2） $(date -u +%Y-%m-%dT%H:%MZ)"
+            [ "$1" = "0" ] || [ "$2" = "0" ] && break
+            [ "$limit" != "0" ] && [ $n -ge $limit ] && break
+          done

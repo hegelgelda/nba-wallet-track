@@ -92,10 +92,13 @@ def main():
     ap.add_argument("--no-snap", action="store_true")
     ap.add_argument("--max-min", type=float, default=330)
     ap.add_argument("--initial", action="store_true", help="初回の取り直し。呼び出しの上限を使わない")
+    ap.add_argument("--snap-only", action="store_true", help="合計の写しだけ取る（wallet は集めない）")
+    ap.add_argument("--skip-file", default="", help="この回で取り直しが尽きた wallet（同じ回では飛ばす）")
+    ap.add_argument("--max-wallets", type=int, default=0, help="続きが残る wallet を N 件だけ進める（1 なら 1 wallet ずつ上げる）")
     A = ap.parse_args()
     S = store.read("config/settings.json")
     now = int(time.time()); t0 = time.time()
-    run_id = dt.datetime.now(dt.timezone.utc).strftime("r%Y%m%dT%H%MZ")
+    run_id = dt.datetime.now(dt.timezone.utc).strftime("r%Y%m%dT%H%M%SZ")
     seal, valid, season = (ts(S[k]) for k in ("seal_utc", "valid_utc", "season_start_utc"))
     cap = 10 ** 9 if A.initial else S["calls_per_7days"]
     cli = Client(cap, 0 if A.initial else used_last7(now), gap=S["min_gap_sec"])
@@ -106,14 +109,20 @@ def main():
     st = store.read("state/wallets.json", {})
     mk = Markets(cli, seal, valid, store.read("state/markets.json.gz", {}))
     summary = {"run_id": run_id, "until": iso(until), "windows": 0, "rows": 0, "dropped": collections.Counter(),
-               "unmatched_taker": 0, "stopped": None, "snap": None, "wallet_errors": 0}
+               "unmatched_taker": 0, "stopped": None, "snap": None, "wallet_errors": 0, "wallets": 0}
     try:
         if not A.no_snap and st.get("_snap") != iso(until):
             cand = snapshots(cli, S, wl, iso(until))
             summary["snap"] = {k.split("|")[0]: 0 for k in cand}
             for k, v in cand.items(): summary["snap"][k.split("|")[0]] += len(v)
             st["_snap"] = iso(until)
-        order = sorted([r for r in wl if r["status"] == "active"], key=lambda r: st.get(r["address"], {}).get("end", season))
+        order = sorted([r for r in wl if r["status"] == "active" and st.get(r["address"], {}).get("end", season) < until],
+                       key=lambda r: (st.get(r["address"], {}).get("end", season), r["address"]))
+        skip = set(open(A.skip_file).read().split()) if A.skip_file and os.path.exists(A.skip_file) else set()
+        order = [r for r in order if r["address"] not in skip]
+        if A.snap_only: order = []
+        if A.max_wallets: order = order[:A.max_wallets]
+        summary["wallets"] = len(order)
         for r in order:
             a = r["address"]; end = st.get(a, {}).get("end", season)
             pos_prev = store.read(f"state/pos/{a}.json.gz", {})
@@ -128,6 +137,8 @@ def main():
                 except Exception:
                     # 1 件の wallet で取り直しが尽きても全体は止めない。この週は書かず、次の回にこの週から続ける
                     summary["wallet_errors"] += 1
+                    if A.skip_file:
+                        with open(A.skip_file, "a") as f: f.write(a + "\n")
                     break
                 build.merge_week(a, iso(s), got, mk)
                 end = e; st.setdefault(a, {})["end"] = end
@@ -146,11 +157,12 @@ def main():
                 for c in calls: f.write(json.dumps(c) + "\n")
     summary["dropped"] = dict(summary["dropped"]); summary["calls"] = cli.calls
     summary["calls_7d"] = cli.used_before + cli.calls; summary["initial"] = A.initial; summary["minutes"] = round((time.time() - t0) / 60, 1)
+    summary["left"] = sum(1 for r in wl if r["status"] == "active" and st.get(r["address"], {}).get("end", season) < until)
     summary["failed_calls"] = cli.gave_up; summary["gamma_split"] = mk.gamma_split
     res = build.publish(S, wl, summary, st)
     summary["checks"] = "ok" if all(c["ok"] for c in res) else "failed"
     store.append_lines("ledger/runs.jsonl", [summary])
-    print(json.dumps({k: summary[k] for k in ("run_id", "until", "windows", "rows", "dropped", "calls", "calls_7d", "stopped", "wallet_errors", "minutes", "checks")}, ensure_ascii=False))
+    print(json.dumps({k: summary[k] for k in ("run_id", "until", "wallets", "left", "windows", "rows", "dropped", "calls", "calls_7d", "stopped", "wallet_errors", "minutes", "checks")}, ensure_ascii=False))
     for c in res: print(("ok  " if c["ok"] else "NG  ") + c["name"])
     if summary["checks"] != "ok": sys.exit(1)
 
