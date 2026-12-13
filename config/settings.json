@@ -1,13 +1,37 @@
 {
   "seal_utc": "2026-11-27T12:00:00Z",
   "valid_utc": "2026-11-11T00:00:00Z",
-  "season_start_utc": "2026-10-19T00:00:00Z",
+  "season_start_utc": "2026-10-19T04:00:00Z",
   "calls_per_7days": 10000,
   "calls_reserve": 300,
   "min_gap_sec": 1.0,
-  "leaderboard_categories": ["overall", "sports", "politics", "crypto", "finance", "tech", "culture", "economics", "weather", "mentions", "esports", "combos"],
-  "leaderboard_periods": ["week", "month", "all"],
-  "candidate_periods": ["week", "month"],
-  "candidate_sorts": ["pnl", "volume"],
-  "candidate_top": 1000
+  "leaderboard_categories": [
+    "overall",
+    "sports",
+    "politics",
+    "crypto",
+    "finance",
+    "tech",
+    "culture",
+    "economics",
+    "weather",
+    "mentions",
+    "esports",
+    "combos"
+  ],
+  "leaderboard_periods": [
+    "week",
+    "month",
+    "all"
+  ],
+  "candidate_periods": [
+    "week",
+    "month"
+  ],
+  "candidate_sorts": [
+    "pnl",
+    "volume"
+  ],
+  "candidate_top": 1000,
+  "week_start": "Monday 00:00 America/New_York"
 }

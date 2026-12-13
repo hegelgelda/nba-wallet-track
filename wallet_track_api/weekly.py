@@ -4,6 +4,7 @@
 3. サイト用 JSON を作り、検査に通ったら書く
 ★ 出力に出すのは数だけ。上限（7 日で 1 万回）の手前で止まり、続きは次の回。"""
 import argparse, csv, datetime as dt, glob, gzip, json, os, sys, time, collections
+from zoneinfo import ZoneInfo
 from . import store
 from .client import Client, Budget, DATA
 from .markets import Markets, ts
@@ -13,14 +14,25 @@ from . import build
 DAY, WEEK = 86400, 7 * 86400
 
 
+ET = ZoneInfo("America/New_York")     # 週の区切りは米国東部の月曜 00:00（依頼者の決定、2026-12-13）。夏時間も自動で合う
+
+
 def monday(t):
-    d = dt.datetime.fromtimestamp(t, dt.timezone.utc).date()
+    """t 以前でいちばん近い、米国東部の月曜 00:00"""
+    d = dt.datetime.fromtimestamp(t, ET).date()
     m = d - dt.timedelta(days=d.weekday())
-    return int(dt.datetime(m.year, m.month, m.day, tzinfo=dt.timezone.utc).timestamp())
+    return int(dt.datetime(m.year, m.month, m.day, tzinfo=ET).timestamp())
+
+
+def next_monday(t):
+    d = dt.datetime.fromtimestamp(t, ET).date() + dt.timedelta(days=7)
+    m = d - dt.timedelta(days=d.weekday())
+    return int(dt.datetime(m.year, m.month, m.day, tzinfo=ET).timestamp())
 
 
 def iso(t):
-    return dt.datetime.fromtimestamp(t, dt.timezone.utc).date().isoformat()
+    """週の名前は米国東部の月曜の日付"""
+    return dt.datetime.fromtimestamp(t, ET).date().isoformat()
 
 
 def watchlist():
@@ -90,7 +102,7 @@ def main():
     if A.initial: run_id = "init-" + run_id
     wl = watchlist()
     if A.wallets: wl = wl[:A.wallets]
-    until = monday(now) if not A.until else monday(ts(A.until + "T00:00:00Z"))
+    until = monday(now) if not A.until else monday(ts(A.until + "T12:00:00Z"))
     st = store.read("state/wallets.json", {})
     mk = Markets(cli, seal, valid, store.read("state/markets.json.gz", {}))
     summary = {"run_id": run_id, "until": iso(until), "windows": 0, "rows": 0, "dropped": collections.Counter(),
@@ -108,7 +120,7 @@ def main():
             while end < until:
                 if cli.left() < S["calls_reserve"] or (time.time() - t0) / 60 > A.max_min:
                     raise Budget("calls" if cli.left() < S["calls_reserve"] else "time")
-                s, e = end, min(end + WEEK, until)
+                s, e = end, min(next_monday(end), until)
                 got = window(cli, mk, a, s, e, pos_prev, open_snapshot=(e == until))
                 build.merge_week(a, iso(s), got, mk)
                 end = e; st.setdefault(a, {})["end"] = end
