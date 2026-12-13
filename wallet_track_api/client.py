@@ -13,7 +13,7 @@ class Budget(Exception):
 
 
 class Client:
-    def __init__(self, cap, used_before, gap=1.0, tries=5):
+    def __init__(self, cap, used_before, gap=1.0, tries=8):
         self.cap, self.used_before, self.gap, self.tries = cap, used_before, gap, tries
         self.last, self.calls, self.ledger = 0.0, 0, []
 
@@ -50,7 +50,7 @@ class Client:
             if st == 200:
                 return body
             if st in (429, -1) or (st or 0) >= 500:
-                time.sleep(float(ra) if ra and ra.isdigit() else min(60, 2 ** k))
+                time.sleep(float(ra) if ra and ra.isdigit() else min(60, 2 ** k))   # 1・2・4・8・16・32・60 秒（計 約 2 分。503 は 30 秒ほど続くことがある）
                 continue
             raise RuntimeError(f"{path} HTTP {st}")              # 4xx は「済み」にしない
         raise RuntimeError(f"{path} gave up")

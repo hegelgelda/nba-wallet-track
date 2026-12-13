@@ -1,6 +1,6 @@
 """週次の処理。python -m wallet_track_api.weekly [--wallets N] [--dry]
 1. Polymarket の合計の写し（leaderboard・user-pnl・user-stats、候補探しの順位）
-2. wallet ごとに、前回の続きから直近の月曜 00:00 UTC まで、1 週ずつ集める
+2. wallet ごとに、前回の続きから直近の月曜 00:00（米国東部）まで、1 週ずつ集める
 3. サイト用 JSON を作り、検査に通ったら書く
 ★ 出力に出すのは数だけ。上限（7 日で 1 万回）の手前で止まり、続きは次の回。"""
 import argparse, csv, datetime as dt, glob, gzip, json, os, sys, time, collections
@@ -106,7 +106,7 @@ def main():
     st = store.read("state/wallets.json", {})
     mk = Markets(cli, seal, valid, store.read("state/markets.json.gz", {}))
     summary = {"run_id": run_id, "until": iso(until), "windows": 0, "rows": 0, "dropped": collections.Counter(),
-               "unmatched_taker": 0, "stopped": None, "snap": None}
+               "unmatched_taker": 0, "stopped": None, "snap": None, "wallet_errors": 0}
     try:
         if not A.no_snap and st.get("_snap") != iso(until):
             cand = snapshots(cli, S, wl, iso(until))
@@ -121,7 +121,14 @@ def main():
                 if cli.left() < S["calls_reserve"] or (time.time() - t0) / 60 > A.max_min:
                     raise Budget("calls" if cli.left() < S["calls_reserve"] else "time")
                 s, e = end, min(next_monday(end), until)
-                got = window(cli, mk, a, s, e, pos_prev, open_snapshot=(e == until))
+                try:
+                    got = window(cli, mk, a, s, e, pos_prev, open_snapshot=(e == until))
+                except Budget:
+                    raise
+                except Exception:
+                    # 1 件の wallet で取り直しが尽きても全体は止めない。この週は書かず、次の回にこの週から続ける
+                    summary["wallet_errors"] += 1
+                    break
                 build.merge_week(a, iso(s), got, mk)
                 end = e; st.setdefault(a, {})["end"] = end
                 store.write(f"state/pos/{a}.json.gz", pos_prev)
@@ -139,11 +146,11 @@ def main():
                 for c in calls: f.write(json.dumps(c) + "\n")
     summary["dropped"] = dict(summary["dropped"]); summary["calls"] = cli.calls
     summary["calls_7d"] = cli.used_before + cli.calls; summary["initial"] = A.initial; summary["minutes"] = round((time.time() - t0) / 60, 1)
-    summary["failed_calls"] = sum(1 for c in cli.ledger if c["st"] != 200 and c["try"] == 4)
+    summary["failed_calls"] = sum(1 for c in cli.ledger if c["st"] != 200 and c["try"] == cli.tries - 1)
     res = build.publish(S, wl, summary, st)
     summary["checks"] = "ok" if all(c["ok"] for c in res) else "failed"
     store.append_lines("ledger/runs.jsonl", [summary])
-    print(json.dumps({k: summary[k] for k in ("run_id", "until", "windows", "rows", "dropped", "calls", "calls_7d", "stopped", "minutes", "checks")}, ensure_ascii=False))
+    print(json.dumps({k: summary[k] for k in ("run_id", "until", "windows", "rows", "dropped", "calls", "calls_7d", "stopped", "wallet_errors", "minutes", "checks")}, ensure_ascii=False))
     for c in res: print(("ok  " if c["ok"] else "NG  ") + c["name"])
     if summary["checks"] != "ok": sys.exit(1)
 
