@@ -121,8 +121,11 @@ def publish(S, wl, summary, st):
     act = [r["address"] for r in wl if r["status"] == "active"]
     behind = [a for a in act if st.get(a, {}).get("end", 0) < st.get("_until_target", 0)]
     checks = []
-    checks.append({"name": "期間", "ok": summary["failed_calls"] == 0,
-                   "detail": f"失敗のまま残った呼び出し {summary['failed_calls']}。続きが残る wallet {sum(1 for a in act if summary['until'] > (dt.datetime.fromtimestamp(st.get(a, {}).get('end', 0), dt.timezone.utc).date().isoformat()))}"
+    # 取り直しが尽きた呼び出しは、Gamma なら割って引き直し、wallet の週ならその週を書かずに次の回へ回す。
+    # どちらにも当たらない失敗が残っていたら NG
+    loose = summary["failed_calls"] - summary.get("gamma_split", 0) - summary.get("wallet_errors", 0)
+    checks.append({"name": "期間", "ok": loose <= 0,
+                   "detail": f"取り直しが尽きた呼び出し {summary['failed_calls']}（Gamma で割った {summary.get('gamma_split', 0)}・書かずに次へ回した週 {summary.get('wallet_errors', 0)}）。続きが残る wallet {sum(1 for a in act if summary['until'] > (dt.datetime.fromtimestamp(st.get(a, {}).get('end', 0), dt.timezone.utc).date().isoformat()))}"
                              + (f"（{summary['stopped']} の上限で止めた。次の回に続ける）" if summary["stopped"] else "")})
     dup = 0
     for p in glob.glob(str(store.path("site/w/*/*.json"))):

@@ -146,7 +146,7 @@ def main():
                 for c in calls: f.write(json.dumps(c) + "\n")
     summary["dropped"] = dict(summary["dropped"]); summary["calls"] = cli.calls
     summary["calls_7d"] = cli.used_before + cli.calls; summary["initial"] = A.initial; summary["minutes"] = round((time.time() - t0) / 60, 1)
-    summary["failed_calls"] = sum(1 for c in cli.ledger if c["st"] != 200 and c["try"] == cli.tries - 1)
+    summary["failed_calls"] = cli.gave_up; summary["gamma_split"] = mk.gamma_split
     res = build.publish(S, wl, summary, st)
     summary["checks"] = "ok" if all(c["ok"] for c in res) else "failed"
     store.append_lines("ledger/runs.jsonl", [summary])

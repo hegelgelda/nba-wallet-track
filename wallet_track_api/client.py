@@ -15,7 +15,7 @@ class Budget(Exception):
 class Client:
     def __init__(self, cap, used_before, gap=1.0, tries=8):
         self.cap, self.used_before, self.gap, self.tries = cap, used_before, gap, tries
-        self.last, self.calls, self.ledger = 0.0, 0, []
+        self.last, self.calls, self.ledger, self.gave_up = 0.0, 0, [], 0
 
     def left(self):
         return self.cap - self.used_before - self.calls
@@ -28,9 +28,9 @@ class Client:
             p[key] = (v[:8] if key == "user" else v)            # アドレスは頭だけ
         self.ledger.append({"t": int(self.last), "ep": path, "p": p, "st": st, "rows": rows, "try": k})
 
-    def get(self, base, path, params):
+    def get(self, base, path, params, tries=None):
         url = f"{base}{path}?{urllib.parse.urlencode(params, doseq=True)}"
-        for k in range(self.tries):
+        for k in range(tries or self.tries):
             if self.left() <= 0:
                 raise Budget("calls")
             w = self.gap - (time.time() - self.last)
@@ -53,6 +53,7 @@ class Client:
                 time.sleep(float(ra) if ra and ra.isdigit() else min(60, 2 ** k))   # 1・2・4・8・16・32・60 秒（計 約 2 分。503 は 30 秒ほど続くことがある）
                 continue
             raise RuntimeError(f"{path} HTTP {st}")              # 4xx は「済み」にしない
+        self.gave_up += 1
         raise RuntimeError(f"{path} gave up")
 
     @staticmethod

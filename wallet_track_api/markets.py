@@ -53,6 +53,7 @@ class Markets:
         self.cache = cache or {}           # token → 情報。open・valid だけ（保存する）
         self.tmp = {}                      # sealed・hold・unlinked。この回だけ
         self.sp = None
+        self.gamma_split = 0               # Gamma で割って引き直した回数
 
     # ---- /sports ----
     def load_sports(self):
@@ -140,10 +141,7 @@ class Markets:
         need = sorted({t for t in tokens if t and t not in self.cache and t not in self.tmp})
         found = set()
         for i in range(0, len(need), 40):
-            chunk = need[i:i + 40]
-            ms = self.cli.get("https://gamma-api.polymarket.com", "/markets",
-                              [("clob_token_ids", t) for t in chunk] + [("closed", "any"), ("include_tag", "true"), ("limit", "100")])
-            for m in ms or []:
+            for m in self._gamma(need[i:i + 40]):
                 info = self.label(self._from_gamma(m))
                 for t in set(map(str, _jl(m.get("clobTokenIds")))) | set(map(str, _jl(m.get("positionIds")))):   # V2 は clobTokenIds が positionId
                     self._put(t, info); found.add(t)
@@ -152,6 +150,20 @@ class Markets:
             b = self.cli.get("https://data-api.polymarket.com/v2", "/tokens", {"token_id": ",".join(rest[i:i + 50])})
             for r in (b or {}).get("data", []) if isinstance(b, dict) else []:
                 self._put(str(r.get("token_id")), self.label(self._from_lookup(r)))
+
+    def _gamma(self, chunk):
+        """Gamma が同じ組で 500 を返し続けることがある（2026-12-13 の初回）。半分に割って引き直し、
+        1 件でも通らない銘柄は v2/tokens に回す（捨てない）"""
+        try:
+            return self.cli.get("https://gamma-api.polymarket.com", "/markets",
+                                [("clob_token_ids", t) for t in chunk] + [("closed", "any"), ("include_tag", "true"), ("limit", "100")],
+                                tries=4) or []
+        except RuntimeError as e:
+            if "gave up" not in str(e): raise
+            self.gamma_split += 1
+            if len(chunk) == 1: return []
+            h = len(chunk) // 2
+            return self._gamma(chunk[:h]) + self._gamma(chunk[h:])
 
     def get(self, token):
         return self.cache.get(token) or self.tmp.get(token) or {"mark": "unlinked"}
